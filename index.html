@@ -2,8 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#071226">
+  <link rel="icon" href="/bot-logo.png">
+  <link rel="apple-touch-icon" href="/bot-logo.png">
   <title>Chatbot MVP</title>
   <style>
     :root {
@@ -47,6 +49,8 @@
     }
     .brand { display: flex; align-items: center; gap: 11px; padding: 0 5px; }
     .brand-mark { width: 42px; height: 42px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 14px; color: white; background: linear-gradient(135deg, var(--accent), var(--accent-2)); font-size: 23px; box-shadow: 0 0 24px rgb(53 117 255 / 35%); }
+    .brand-mark img { display: block; width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
+    .brand-mark [hidden] { display: none !important; }
     .brand h1 { margin: 0; font-size: 17px; letter-spacing: -.02em; }
     .brand p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
     .new-chat, .nav-button, .settings-open, .send-button, .mic-button, .speak-button { border: 0; transition: .18s ease; }
@@ -101,6 +105,7 @@
     .message-action { width: 31px; height: 31px; display: grid; place-items: center; padding: 0; color: var(--muted); border: 1px solid transparent; border-radius: 9px; background: transparent; }
     .message-action:hover { color: var(--text); border-color: var(--line); background: var(--surface-soft); }
     .message-action .icon { width: 16px; height: 16px; }
+    .bubble, .chat-heading, .composer { min-width: 0; }
     .user .bubble p { margin: 0; }
     .user .bubble { color: #fff; border-color: rgb(133 148 255 / 50%); border-radius: 17px 5px 17px 17px; background: var(--user); box-shadow: 0 8px 22px rgb(44 75 255 / 20%); }
     .message.error .bubble { color: #ffbdc4; border-color: rgb(255 126 137 / 40%); background: rgb(109 25 43 / 38%); }
@@ -126,6 +131,7 @@
     .hint { min-height: 15px; margin: 9px 4px 0; color: var(--muted); font-size: 11px; text-align: center; }
     .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
     dialog { width: min(440px, calc(100vw - 32px)); padding: 0; color: var(--text); border: 1px solid var(--line); border-radius: 20px; background: var(--surface-strong); box-shadow: 0 24px 90px rgb(0 0 0 / 50%); }
+    dialog { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); overflow: auto; }
     dialog::backdrop { background: rgb(2 7 19 / 72%); backdrop-filter: blur(7px); }
     .settings-card { padding: 23px; }
     .settings-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; }
@@ -151,17 +157,17 @@
     body[data-theme="light"] #messages { background: linear-gradient(145deg, rgb(242 247 255 / 65%), rgb(255 255 255 / 52%)); }
     body[data-theme="light"] .user .bubble { color: white; }
     @media (max-width: 900px) {
-      body { padding: 0; }
-      .app { width: 100%; height: 100vh; min-height: 0; border: 0; border-radius: 0; }
+      body { display: block; min-height: 100vh; min-height: 100dvh; padding: 0; }
+      .app { width: 100%; height: 100vh; height: 100dvh; min-height: 0; border: 0; border-radius: 0; }
       .sidebar { flex-basis: 205px; padding: 20px 13px; }
-      .chat-panel { padding: 0 20px 18px; }
+      .chat-panel { padding: env(safe-area-inset-top, 0px) 20px 18px; }
       .feature-chips { display: none; }
     }
-    @media (max-width: 600px) {
-      .sidebar { flex-basis: 62px; align-items: center; padding: 13px 7px; gap: 15px; }
+    @media (max-width: 760px) {
+      .sidebar { flex-basis: 58px; align-items: center; padding: max(12px, env(safe-area-inset-top, 0px)) 5px 12px; gap: 13px; }
       .brand { padding: 0; }
-      .brand-mark { width: 42px; height: 42px; }
-      .brand > div:last-child, .new-chat span, .nav-button span:last-child, .settings-open span:last-child, .sidebar-note, .sidebar-section-title, .history-delete, .document-delete, .upload-status { display: none; }
+      .brand-mark { width: 42px; height: 42px; flex: 0 0 42px; }
+      .brand > div:last-child, .new-chat span:last-child, .nav-button span:last-child, .settings-open span:last-child, .sidebar-note, .sidebar-section-title, .history-delete, .document-delete, .upload-status { display: none; }
       .sidebar-section { width: 46px; gap: 5px; }
       .history-list, .document-list { max-height: 155px; overflow-x: hidden; }
       .history-entry { width: 46px; }
@@ -170,11 +176,13 @@
       .document-row { width: 46px; justify-content: center; }
       .document-name { flex: 0 0 36px; width: 36px; font-size: 0; text-align: center; }
       .document-icon { margin: auto; }
-      .new-chat { width: 46px; min-height: 44px; font-size: 20px; }
+      .new-chat { width: 46px; min-height: 44px; display: grid; place-items: center; padding: 0; }
+      .new-chat span:first-child { display: grid; place-items: center; }
+      .new-chat .icon { width: 22px; height: 22px; }
       .sidebar-nav { width: 100%; }
       .nav-button, .settings-open { width: 46px; justify-content: center; padding: 0; }
       .settings-open { margin-top: auto; border-top: 0; }
-      .app.sidebar-expanded .sidebar { position: absolute; z-index: 5; inset: 0 auto 0 0; width: 258px; flex-basis: 258px; align-items: stretch; box-shadow: 16px 0 50px rgb(0 0 0 / 40%); }
+      .app.sidebar-expanded .sidebar { position: absolute; z-index: 5; inset: 0 auto 0 0; width: min(258px, calc(100vw - 58px)); flex-basis: min(258px, calc(100vw - 58px)); align-items: stretch; box-shadow: 16px 0 50px rgb(0 0 0 / 40%); }
       .app.sidebar-expanded .brand > div:last-child, .app.sidebar-expanded .new-chat span, .app.sidebar-expanded .nav-button span:last-child, .app.sidebar-expanded .settings-open span:last-child, .app.sidebar-expanded .sidebar-section-title, .app.sidebar-expanded .upload-status { display: block; }
       .app.sidebar-expanded .sidebar-section { width: 100%; }
       .app.sidebar-expanded .history-list, .app.sidebar-expanded .document-list { max-height: 190px; }
@@ -183,10 +191,10 @@
       .app.sidebar-expanded .history-item { flex: 1; width: auto; height: auto; padding: 8px 9px; font-size: 12px; text-align: left; }
       .app.sidebar-expanded .history-icon, .app.sidebar-expanded .document-icon { margin-right: 7px; }
       .app.sidebar-expanded .document-name { flex: 1; width: auto; font-size: 11px; text-align: left; }
-      .chat-panel { padding: 0 10px 12px; }
-      .chat-header { min-height: 91px; }
-      .chat-heading h2 { font-size: 21px; }
-      .chat-heading p { max-width: 270px; font-size: 12px; }
+      .chat-panel { min-height: 0; padding: env(safe-area-inset-top, 0px) 9px max(10px, env(safe-area-inset-bottom)); }
+      .chat-header { min-height: 88px; flex: 0 0 auto; }
+      .chat-heading h2 { font-size: clamp(18px, 5vw, 22px); }
+      .chat-heading p { max-width: 100%; font-size: 12px; }
       #messages { padding: 17px 11px; border-radius: 17px 17px 0 0; }
       .message { max-width: 100%; gap: 6px; }
       .avatar { flex-basis: 29px; width: 29px; height: 29px; }
@@ -197,12 +205,38 @@
       .upload-composer-button { flex-basis: 36px; width: 36px; height: 38px; }
       .hint { font-size: 10px; }
     }
+    @media (max-width: 380px) {
+      .sidebar { flex-basis: 52px; padding-inline: 3px; }
+      .brand-mark { width: 40px; height: 40px; flex-basis: 40px; }
+      .new-chat, .nav-button, .settings-open { width: 42px; }
+      .sidebar-section, .history-entry { width: 42px; }
+      .history-item { flex-basis: 42px; width: 42px; }
+      .document-row { width: 42px; }
+      .chat-panel { padding-inline: 6px; }
+      #messages { padding-inline: 8px; }
+      .message { gap: 4px; }
+      .avatar { flex-basis: 26px; width: 26px; height: 26px; }
+      .speak-button { flex-basis: 30px; width: 30px; height: 30px; }
+      .message-action { width: 28px; height: 30px; }
+      .composer { gap: 4px; padding: 5px; }
+      .mic-button, .send-button { flex-basis: 35px; width: 35px; height: 38px; }
+      .upload-composer-button { flex-basis: 33px; width: 33px; }
+      textarea { padding-inline: 5px; font-size: 13px; }
+    }
+    @media (max-height: 520px) and (max-width: 900px) {
+      .chat-panel { padding-top: 4px; }
+      .chat-header { min-height: 62px; }
+      .chat-heading p { display: none; }
+      #messages { padding-block: 10px; gap: 12px; }
+      .composer-wrap { padding-top: 8px; }
+      .hint { min-height: 12px; margin-top: 5px; }
+    }
   </style>
 </head>
 <body>
   <main class="app">
     <aside class="sidebar" aria-label="Main navigation">
-      <div class="brand"><button id="sidebar-toggle" class="brand-mark" type="button" aria-label="Open sidebar menu" title="Open menu"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 14.5 9.5 21.5 12 14.5 14.5 12 21.5 9.5 14.5 2.5 12 9.5 9.5z"></path></svg></button><div><h1>Chatbot MVP</h1><p>Your AI assistant</p></div></div>
+      <div class="brand"><button id="sidebar-toggle" class="brand-mark" type="button" aria-label="Open sidebar menu" title="Open menu"><img src="/bot-logo.png" alt="" fetchpriority="high" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><svg class="icon logo-fallback" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M12 3a8 8 0 0 0-4 14.9V21l4-2 4 2v-3.1A8 8 0 0 0 12 3zM9 10a3 3 0 0 1 6 0v4a3 3 0 0 1-6 0zM15 11l3-2m-3 5 4 1"></path><circle cx="19" cy="9" r="1"></circle><circle cx="19" cy="15" r="1"></circle></svg></button><div><h1>Chatbot MVP</h1><p>Your AI assistant</p></div></div>
       <button id="new-chat-button" class="new-chat" type="button"><span aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"></path></svg></span><span>New chat</span></button>
       <nav class="sidebar-nav"><button class="nav-button active" type="button" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8M5.5 9.5V21h13V9.5M9.5 21v-7h5v7"></path></svg></span><span>Chat</span></button></nav>
       <section class="sidebar-section" aria-label="Recent conversations"><h2 class="sidebar-section-title">Recent chats</h2><div id="history-list" class="history-list"></div></section>

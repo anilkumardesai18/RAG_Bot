@@ -11,7 +11,7 @@ load_dotenv()
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from chat_store import (
     DATA_DIR,
@@ -49,12 +49,38 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "nvidia").strip().lower()
 HF_TOKEN = os.getenv("HF_TOKEN")
-HF_API_URL = "https://router.huggingface.co/v1/chat/completions"
-HF_MODEL = os.getenv("HF_MODEL", "google/gemma-3-4b-it:fastest")
-# Providers can take longer while starting a model. Allow up to 90 seconds for a reply.
-HF_TIMEOUT = (10, 90)  # (connect timeout, response timeout), in seconds
-HF_OPENAI_BASE_URL = "https://router.huggingface.co/v1"
+PROVIDER_CONFIG = {
+    "nvidia": {
+        "base_url": os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
+        "api_key": os.getenv("NVIDIA_API_KEY"),
+        "model": os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+    },
+    "huggingface": {
+        "base_url": "https://router.huggingface.co/v1",
+        "api_key": HF_TOKEN,
+        "model": os.getenv("HF_MODEL", "google/gemma-3-4b-it:fastest"),
+    },
+    "ollama": {
+        "base_url": os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
+        "api_key": "ollama",
+        "model": os.getenv("OLLAMA_MODEL", "falcon:7b-instruct"),
+    },
+}
+if LLM_PROVIDER not in PROVIDER_CONFIG:
+    raise RuntimeError("LLM_PROVIDER must be nvidia, huggingface, or ollama.")
+LLM_BASE_URL = PROVIDER_CONFIG[LLM_PROVIDER]["base_url"].rstrip("/")
+LLM_API_URL = f"{LLM_BASE_URL}/chat/completions"
+LLM_API_KEY = PROVIDER_CONFIG[LLM_PROVIDER]["api_key"]
+LLM_MODEL = PROVIDER_CONFIG[LLM_PROVIDER]["model"]
+NVIDIA_ENABLE_THINKING = os.getenv("NVIDIA_ENABLE_THINKING", "false").lower() == "true"
+NVIDIA_MAX_TOKENS = int(os.getenv("NVIDIA_MAX_TOKENS", "2048"))
+# Hosted embeddings are optional and disabled by default for the free local setup.
+RAG_EMBEDDING_TOKEN = HF_TOKEN if os.getenv("RAG_USE_HF_EMBEDDINGS", "false").lower() == "true" else None
+# Hosted models may have cold starts or trial-service delays.
+LLM_TIMEOUT = (10, 180)  # (connect timeout, response timeout), in seconds
+STREAM_RESPONSE_TIMEOUT = 180  # seconds without any streamed token before returning an error
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_UPLOAD_FILES = 4
 
@@ -105,7 +131,7 @@ class StreamOutput(FrameProcessor):
 @app.on_event("startup")
 def startup():
     initialize_store()
-    index_local_documents(HF_TOKEN)
+    index_local_documents(RAG_EMBEDDING_TOKEN)
     logger.info("Persistent data directory: %s", DATA_DIR)
 
 
@@ -121,6 +147,23 @@ def background_image():
     return FileResponse(image, media_type="image/png")
 
 
+@app.get("/bot-logo.png", include_in_schema=False)
+def bot_logo_image():
+    image = Path(__file__).with_name("chatbot-logo.png")
+    if image.is_file():
+        return FileResponse(image, media_type="image/png")
+    fallback_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+        '<defs><linearGradient id="g"><stop stop-color="#19c7ff"/><stop offset="1" stop-color="#a43cff"/></linearGradient></defs>'
+        '<rect width="64" height="64" rx="16" fill="#09133a"/>'
+        '<path d="M14 25a18 18 0 0 1 36 0v10a18 18 0 0 1-18 18H19l-8 6 3-13z" fill="none" stroke="url(#g)" stroke-width="4" stroke-linejoin="round"/>'
+        '<path d="M31 15c-8 0-11 7-8 12-5 4-3 12 3 13 0 6 9 8 12 3V20c0-3-3-5-7-5zM38 23l7-5m-7 13 10-1m-10 7 7 6" fill="none" stroke="url(#g)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<circle cx="46" cy="18" r="2.5" fill="#df62ff"/><circle cx="48" cy="30" r="2.5" fill="#df62ff"/><circle cx="45" cy="42" r="2.5" fill="#df62ff"/>'
+        '</svg>'
+    )
+    return Response(content=fallback_svg, media_type="image/svg+xml")
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -134,7 +177,7 @@ def knowledge_status(request: Request):
 
 @app.post("/knowledge/reindex")
 def reindex_knowledge():
-    index_local_documents(HF_TOKEN)
+    index_local_documents(RAG_EMBEDDING_TOKEN)
     return {"status": "ok", "documents": list_documents(GLOBAL_OWNER)}
 
 
@@ -163,7 +206,7 @@ async def upload_knowledge(request: Request, files: list[UploadFile] = File(...)
                 owner_key,
                 str(stored_path.resolve()),
                 original_name,
-                HF_TOKEN,
+                RAG_EMBEDDING_TOKEN,
             )
             added.append(indexed)
         except Exception as error:
@@ -211,34 +254,43 @@ def remove_conversation(conversation_id: str, request: Request):
 
 @app.post("/chat", response_model=ChatResponse)
 def chat(chat_request: ChatRequest, http_request: Request):
-    if not HF_TOKEN:
-        logger.error("HF_TOKEN is not configured")
+    if not LLM_API_KEY:
+        logger.error("The API token is not configured for provider %s", LLM_PROVIDER)
         raise HTTPException(
             status_code=500,
-            detail="The chatbot is not configured with a Hugging Face token.",
+            detail="The chatbot is missing its API token configuration.",
         )
 
     headers = {
-        "Authorization": f"Bearer {HF_TOKEN}",
+        "Authorization": f"Bearer {LLM_API_KEY}",
         "Content-Type": "application/json",
     }
     owner_key = client_owner_key(http_request)
     conversation_id = require_conversation(owner_key, chat_request.chat_id) if chat_request.chat_id else None
     history = recent_messages(owner_key, conversation_id) if conversation_id else []
-    matches = retrieve(chat_request.message, owner_key, HF_TOKEN)
+    matches = retrieve(chat_request.message, owner_key, RAG_EMBEDDING_TOKEN)
     if matches:
         logger.info("Retrieved %d local document chunks for chat", len(matches))
     payload = {
-        "model": HF_MODEL,
+        "model": LLM_MODEL,
         "messages": history + [{"role": "user", "content": build_prompt(chat_request.message, matches)}],
     }
+    if LLM_PROVIDER == "nvidia":
+        payload.update(
+            {
+                "temperature": 1,
+                "top_p": 0.95,
+                "max_tokens": NVIDIA_MAX_TOKENS,
+                "chat_template_kwargs": {"enable_thinking": NVIDIA_ENABLE_THINKING},
+            }
+        )
 
     try:
         api_response = requests.post(
-            HF_API_URL,
+            LLM_API_URL,
             headers=headers,
             json=payload,
-            timeout=HF_TIMEOUT,
+            timeout=LLM_TIMEOUT,
         )
         api_response.raise_for_status()
         data = api_response.json()
@@ -254,13 +306,13 @@ def chat(chat_request: ChatRequest, http_request: Request):
         return {"response": answer.strip()}
 
     except requests.Timeout:
-        logger.warning("Hugging Face request timed out for model %s", HF_MODEL)
+        logger.warning("%s request timed out for model %s", LLM_PROVIDER, LLM_MODEL)
         raise HTTPException(
             status_code=504,
             detail="The model is taking too long to respond. Please try again.",
         )
     except requests.HTTPError as error:
-        # Hugging Face's error response helps diagnose token, model, and quota issues.
+        # Log provider details for troubleshooting without exposing credentials to the browser.
         status_code = error.response.status_code if error.response is not None else "unknown"
         try:
             error_data = error.response.json() if error.response is not None else {}
@@ -268,10 +320,10 @@ def chat(chat_request: ChatRequest, http_request: Request):
         except (ValueError, AttributeError):
             error_message = "Could not read the error response"
 
-        logger.error("Hugging Face API returned HTTP %s: %s", status_code, error_message)
+        logger.error("LLM provider %s returned HTTP %s: %s", LLM_PROVIDER, status_code, error_message)
         raise HTTPException(
             status_code=502,
-            detail="Hugging Face could not process the request. Check the server log for details.",
+            detail="The model provider could not process the request. Check the server log for details.",
         )
     except requests.RequestException:
         logger.exception("LLM API request failed")
@@ -290,9 +342,9 @@ def chat(chat_request: ChatRequest, http_request: Request):
 @app.post("/chat/stream")
 async def chat_stream(chat_request: ChatRequest, http_request: Request):
     """Stream answer text as Server-Sent Events using a Pipecat pipeline."""
-    if not HF_TOKEN:
-        logger.error("HF_TOKEN is not configured")
-        raise HTTPException(status_code=500, detail="The chatbot is not configured with a Hugging Face token.")
+    if not LLM_API_KEY:
+        logger.error("The API token is not configured for provider %s", LLM_PROVIDER)
+        raise HTTPException(status_code=500, detail="The chatbot is missing its API token configuration.")
 
     owner_key = client_owner_key(http_request)
     conversation_id = require_conversation(owner_key, chat_request.chat_id)
@@ -319,18 +371,32 @@ async def chat_stream(chat_request: ChatRequest, http_request: Request):
         try:
             yield f"data: {json.dumps({'chat_id': conversation_id, 'user_message_id': user_message_id})}\n\n"
             yield f"data: {json.dumps({'status': 'Searching your knowledge files...'})}\n\n"
-            matches = await asyncio.to_thread(retrieve, chat_request.message, owner_key, HF_TOKEN)
+            matches = await asyncio.to_thread(retrieve, chat_request.message, owner_key, RAG_EMBEDDING_TOKEN)
             if matches:
                 logger.info("Retrieved %d local document chunks for streaming chat", len(matches))
                 sources = list(dict.fromkeys(item["source"] for item in matches))
                 yield f"data: {json.dumps({'sources': sources}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'status': 'Generating your answer...'})}\n\n"
             context = LLMContext(messages=history + [{"role": "user", "content": build_prompt(chat_request.message, matches)}])
+            nvidia_stream_settings = {}
+            if LLM_PROVIDER == "nvidia":
+                nvidia_stream_settings = {
+                    "temperature": 1,
+                    "top_p": 0.95,
+                    "max_tokens": NVIDIA_MAX_TOKENS,
+                    "extra": {
+                        "extra_body": {
+                            "chat_template_kwargs": {
+                                "enable_thinking": NVIDIA_ENABLE_THINKING
+                            }
+                        }
+                    },
+                }
             llm = OpenAILLMService(
-                api_key=HF_TOKEN,
-                base_url=HF_OPENAI_BASE_URL,
-                settings=OpenAILLMService.Settings(model=HF_MODEL),
-                retry_timeout_secs=90,
+                api_key=LLM_API_KEY,
+                base_url=LLM_BASE_URL,
+                settings=OpenAILLMService.Settings(model=LLM_MODEL, **nvidia_stream_settings),
+                retry_timeout_secs=170,
             )
             pipeline = Pipeline([llm, StreamOutput(output_queue)])
             worker = PipelineWorker(
@@ -366,8 +432,16 @@ async def chat_stream(chat_request: ChatRequest, http_request: Request):
 
             while True:
                 try:
-                    kind, value = await asyncio.wait_for(output_queue.get(), timeout=100)
+                    kind, value = await asyncio.wait_for(
+                        output_queue.get(), timeout=STREAM_RESPONSE_TIMEOUT
+                    )
                 except asyncio.TimeoutError:
+                    logger.warning(
+                        "No stream output received from %s model %s within %s seconds",
+                        LLM_PROVIDER,
+                        LLM_MODEL,
+                        STREAM_RESPONSE_TIMEOUT,
+                    )
                     yield f"data: {json.dumps({'error': 'The model took too long to respond. Please try again.'})}\n\n"
                     break
                 if kind == "token":
