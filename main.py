@@ -278,7 +278,7 @@ def chat(chat_request: ChatRequest, http_request: Request):
     if LLM_PROVIDER == "nvidia":
         payload.update(
             {
-                "temperature": 1,
+                "temperature": 0.2,
                 "top_p": 0.95,
                 "max_tokens": NVIDIA_MAX_TOKENS,
                 "chat_template_kwargs": {"enable_thinking": NVIDIA_ENABLE_THINKING},
