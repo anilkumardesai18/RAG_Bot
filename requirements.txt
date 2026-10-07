@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+python-dotenv
+requests
+pipecat-ai[openai]==1.12.0
+pypdf
+huggingface_hub
+python-multipart
+numpy
