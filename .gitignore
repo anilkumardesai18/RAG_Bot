@@ -4,3 +4,8 @@ __pycache__/
 *.py[cod]
 data/
 knowledge/
+
+# Local-only documentation and environment template
+README.md
+INTERVIEW_PREP.md
+.env.example
